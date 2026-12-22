@@ -43,9 +43,34 @@ jobs:
           echo "Content (tree): ${{ steps.probe.outputs.tree }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Built before: ${{ steps.probe.outputs.built }}" >> "$GITHUB_STEP_SUMMARY"
 
+  verify:
+    name: Verify (policy gate)
+    needs: [built-before]
+    runs-on: ubuntu-24.04
+    env:
+      TREE: ${{ needs.built-before.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN }}
+        with:
+          disable-auto-build-publish: true
+          disable-auto-evidence-collection: true
+      - name: Install opa
+        run: |
+          curl -fsSL -o opa https://openpolicyagent.org/downloads/latest/opa_linux_amd64_static && chmod +x opa && sudo mv opa /usr/local/bin/
+      - name: Collect evidence
+        run: |
+          mkdir -p reports
+          bash scripts/gate/collect.sh "${{ needs.built-before.outputs.image-path }}" "$STAGE" reports/gate-input.json
+      - name: Policy decision
+        run: bash scripts/gate/decide.sh reports/gate-input.json
+
   promote:
     name: Promote the same artifact
-    needs: [built-before]
+    needs: [built-before, verify]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
