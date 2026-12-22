@@ -146,6 +146,33 @@ jobs:
           echo "Build id: $(jq -r .buildId reports/build-identity.json)" >> "$GITHUB_STEP_SUMMARY"
           echo "Signature verified: $(jq -r .signatureVerified reports/build-identity.json)" >> "$GITHUB_STEP_SUMMARY"
 
+  scan:
+    name: Security scan
+    needs: [built-before, build]
+    if: needs.built-before.outputs.built != 'true'
+    runs-on: ubuntu-24.04
+    env:
+      TREE: ${{ needs.built-before.outputs.tree }}
+      JFROG_CLI_SIGNING_KEY: ${{ secrets.JFROG_CLI_SIGNING_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: "${{ github.event.pull_request.head.sha }}"
+      - uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN }}
+        with:
+          disable-auto-build-publish: true
+          disable-auto-evidence-collection: true
+      - name: Scan and attest
+        run: |
+          source scripts/lib/common.sh && lab_names
+          export JFROG_CLI_BUILD_NAME="${BUILD_NAME}" JFROG_CLI_BUILD_NUMBER="${GITHUB_RUN_NUMBER}" JFROG_CLI_BUILD_PROJECT="${PROJECT_KEY}"
+          MANIFEST="${DOCKER_DEV_LOCAL}/${IMAGE_NAME}/${TREE:0:12}-${GITHUB_RUN_NUMBER}/manifest.json"
+          bash scripts/ci/security-scan.sh reports/security-scan.json
+          bash scripts/ci/attest.sh image "$MANIFEST" security-scan reports/security-scan.json
+
   skipped:
     name: Build skipped
     needs: [built-before]
