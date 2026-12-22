@@ -1,0 +1,77 @@
+name: Approve release
+
+on:
+  workflow_dispatch:
+    inputs:
+      approver:
+        type: string
+        default: Rita Release-Manager
+      role:
+        type: choice
+        options:
+          - Release Manager
+          - Developer
+        default: Release Manager
+      ticket:
+        type: string
+        default: CHG0012345
+
+env:
+  JF_URL: ${{ vars.JF_URL }}
+  PROJECT_KEY: ${{ vars.PROJECT_KEY }}
+  EVIDENCE_KEY_ALIAS: ${{ vars.EVIDENCE_KEY_ALIAS }}
+  IMAGE_NAME: ledger-api
+
+jobs:
+  built-before:
+    name: Built before?
+    runs-on: ubuntu-24.04
+    outputs:
+      image-path: ${{ steps.probe.outputs.image-path }}
+      tree: ${{ steps.probe.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN }}
+        with:
+          disable-auto-build-publish: true
+          disable-auto-evidence-collection: true
+      - name: Ask the platform
+        id: probe
+        run: bash scripts/ci/identity.sh
+      - name: Stop when nothing was built
+        if: steps.probe.outputs.built != 'true'
+        run: |
+          echo "::error::No build exists for this content. Merge through a pull request so the build runs first."
+          exit 1
+
+  approve:
+    name: Record the approval
+    needs: [built-before]
+    runs-on: ubuntu-24.04
+    env:
+      JFROG_CLI_SIGNING_KEY: ${{ secrets.JFROG_CLI_SIGNING_KEY }}
+      APPROVER: ${{ inputs.approver }}
+      ROLE: ${{ inputs.role }}
+      TICKET: ${{ inputs.ticket }}
+      TREE: ${{ needs.built-before.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN }}
+        with:
+          disable-auto-build-publish: true
+          disable-auto-evidence-collection: true
+      - name: Write approval predicate
+        run: bash scripts/ci/approval-predicate.sh reports/approval.json
+      - name: Attest release-approval
+        run: |
+          bash scripts/ci/attest.sh image "${{ needs.built-before.outputs.image-path }}" release-approval reports/approval.json
