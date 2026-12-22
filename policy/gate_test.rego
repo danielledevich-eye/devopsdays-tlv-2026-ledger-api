@@ -125,3 +125,82 @@ test_allow_dev_no_scan_required if {
 	allow with input as valid_dev_input
 	not deny["no verified security-scan evidence"] with input as valid_dev_input
 }
+
+# Shared base: a fully valid PROD input (adds release-approval by Release Manager)
+valid_prod_input := {
+	"stage": "PROD",
+	"expected_tree": "abc123",
+	"evidence": [
+		{
+			"kind": "build-identity",
+			"verified": true,
+			"signer": "test-key",
+			"predicate": {"signatureVerified": true, "tree": "abc123"},
+		},
+		{
+			"kind": "unit-test",
+			"verified": true,
+			"signer": "test-key",
+			"predicate": {"failed": 0, "passed": 10},
+		},
+		{
+			"kind": "security-scan",
+			"verified": true,
+			"signer": "test-key",
+			"predicate": {"critical": 0, "high": 2},
+		},
+		{
+			"kind": "release-approval",
+			"verified": true,
+			"signer": "test-key",
+			"predicate": {"approver": "Rita Release-Manager", "role": "Release Manager", "ticket": "CHG0012345"},
+		},
+	],
+}
+
+# --- Rule 6: PROD requires release-approval by a Release Manager ---
+
+test_allow_prod_with_release_manager_approval if {
+	allow with input as valid_prod_input
+}
+
+test_deny_prod_missing_approval if {
+	input_no_approval := json.patch(valid_prod_input, [{"op": "replace", "path": "/evidence", "value": [
+		valid_prod_input.evidence[0],
+		valid_prod_input.evidence[1],
+		valid_prod_input.evidence[2],
+	]}])
+	deny["no verified release-approval evidence"] with input as input_no_approval
+}
+
+test_deny_prod_wrong_role if {
+	input_wrong_role := json.patch(valid_prod_input, [{"op": "replace", "path": "/evidence/3/predicate/role", "value": "Developer"}])
+	some d in deny with input as input_wrong_role
+	startswith(d, "no release-approval by a Release Manager")
+}
+
+# A wrong-role approval must not block a later correct one
+test_allow_prod_mixed_roles if {
+	input_mixed := {
+		"stage": "PROD",
+		"expected_tree": "abc123",
+		"evidence": [
+			valid_prod_input.evidence[0],
+			valid_prod_input.evidence[1],
+			valid_prod_input.evidence[2],
+			{
+				"kind": "release-approval",
+				"verified": true,
+				"signer": "test-key",
+				"predicate": {"approver": "Dev Dan", "role": "Developer", "ticket": "CHG0000001"},
+			},
+			{
+				"kind": "release-approval",
+				"verified": true,
+				"signer": "test-key",
+				"predicate": {"approver": "Rita Release-Manager", "role": "Release Manager", "ticket": "CHG0012345"},
+			},
+		],
+	}
+	allow with input as input_mixed
+}
