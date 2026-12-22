@@ -1,0 +1,97 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+env:
+  JF_URL: ${{ vars.JF_URL }}
+  PROJECT_KEY: ${{ vars.PROJECT_KEY }}
+  EVIDENCE_KEY_ALIAS: ${{ vars.EVIDENCE_KEY_ALIAS }}
+  IMAGE_NAME: ledger-api
+  STAGE: PROD
+
+jobs:
+  built-before:
+    name: Built before?
+    runs-on: ubuntu-24.04
+    outputs:
+      tree: ${{ steps.probe.outputs.tree }}
+      built: ${{ steps.probe.outputs.built }}
+      image-path: ${{ steps.probe.outputs.image-path }}
+      build-name: ${{ steps.probe.outputs.build-name }}
+      build-number: ${{ steps.probe.outputs.build-number }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN }}
+        with:
+          disable-auto-build-publish: true
+          disable-auto-evidence-collection: true
+      - name: Ask the platform
+        id: probe
+        run: bash scripts/ci/identity.sh
+      - name: Stop when nothing was built
+        if: steps.probe.outputs.built != 'true'
+        run: |
+          echo "::error::No build exists for this content. Merge through a pull request so the build runs first."
+          exit 1
+
+  verify:
+    name: Verify (PROD gate)
+    needs: [built-before]
+    runs-on: ubuntu-24.04
+    env:
+      TREE: ${{ needs.built-before.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN }}
+        with:
+          disable-auto-build-publish: true
+          disable-auto-evidence-collection: true
+      - name: Install opa
+        run: |
+          curl -fsSL -o opa https://openpolicyagent.org/downloads/latest/opa_linux_amd64_static && chmod +x opa && sudo mv opa /usr/local/bin/
+      - name: Collect evidence
+        run: |
+          mkdir -p reports
+          bash scripts/gate/collect.sh "${{ needs.built-before.outputs.image-path }}" "$STAGE" reports/gate-input.json
+      - name: Policy decision
+        run: bash scripts/gate/decide.sh reports/gate-input.json
+
+  release:
+    name: Release the same artifact
+    needs: [built-before, verify]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN }}
+        with:
+          disable-auto-build-publish: true
+          disable-auto-evidence-collection: true
+      - name: Promote to PROD
+        run: |
+          source scripts/lib/common.sh && lab_names
+          VERSION="1.0.${{ needs.built-before.outputs.build-number }}"
+          bash scripts/promote/promote.sh PROD "$VERSION" "${{ needs.built-before.outputs.build-number }}"
+        env:
+          BUILD_NAME: ${{ needs.built-before.outputs.build-name }}
+          TREE: ${{ needs.built-before.outputs.tree }}
+
+  deploy:
+    name: Deploy (mock)
+    needs: [built-before, release]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Deploy to production
+        run: bash scripts/mock-cd.sh "${{ needs.built-before.outputs.image-path }}" production
